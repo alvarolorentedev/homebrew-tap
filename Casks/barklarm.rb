@@ -1,6 +1,6 @@
 cask "barklarm" do
-  version "3.0.0"
-  sha256 "4f839f665fc273854ae802c3c7a99147df703166e7634dc441ae9a997872acf2"
+  version "4.0.3"
+  sha256 "055df2eb0dccbb20e2a2ac0985197c1930c3bc75cd42507679b88df222d5a8af"
 
   url "https://github.com/alvarolorentedev/barklarm-app/releases/download/v#{version}/Barklarm_#{version}_aarch64.dmg"
   name "Barklarm"
