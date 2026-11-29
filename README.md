@@ -28,7 +28,7 @@ brew trust --tap alvarolorentedev/tap
 | --- | --- | --- | --- |
 | `mountee` | Mountee | macOS 26+, Apple Silicon | [Project](https://github.com/alvarolorentedev/mountee) · [Website](https://mountee.app/) |
 | `opencode-cloudlink` | OpenCode CloudLink | macOS 15+, Intel or Apple Silicon | [Releases](https://github.com/alvarolorentedev/opencode-cloud-link-releases) · [Website](https://opencodecloud.link/) |
-| `barklarm` | Barklarm | macOS 11+, Apple Silicon | [Project](https://github.com/alvarolorentedev/barklarm-app) · [Website](https://www.barklarm.com/) |
+| `barklarm` | Barklarm | macOS 11+, Intel or Apple Silicon | [Project](https://github.com/alvarolorentedev/barklarm-app) · [Website](https://www.barklarm.com/) |
 
 ### Mountee
 
@@ -48,7 +48,8 @@ its own signed updater, so the cask declares `auto_updates true`.
 
 ### Barklarm
 
-Barklarm is published as an Apple Silicon DMG and installs `Barklarm.app`.
+Barklarm is published as separate Apple Silicon and Intel DMGs and installs
+`Barklarm.app`.
 
 ## Upgrade
 

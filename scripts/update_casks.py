@@ -28,6 +28,8 @@ SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 CHECKSUM_LINE = re.compile(r"^[ \t]*([0-9a-fA-F]{64})(?:[ \t]+\*?(\S+))?[ \t]*$", re.MULTILINE)
 REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 CASK_TOKEN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+ASSET_KEY = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+SHA256_STANZA = re.compile(r"^(?P<indent>[ \t]*)sha256[ \t]+(?P<body>[^\n]*(?:\n(?P=indent)[ \t]+[^\n]*)*)", re.MULTILINE)
 
 
 class UpdateError(Exception):
@@ -47,10 +49,12 @@ class App:
     name: str
     repo: str
     cask: str
-    asset: str
+    asset: str | dict[str, str]
 
-    def asset_name(self, version: str) -> str:
-        return self.asset.format(version=version)
+    def asset_names(self, version: str) -> dict[str | None, str]:
+        if isinstance(self.asset, str):
+            return {None: self.asset.format(version=version)}
+        return {key: template.format(version=version) for key, template in self.asset.items()}
 
 
 @dataclass(frozen=True)
@@ -59,7 +63,13 @@ class Release:
     version_tuple: tuple[int, int, int]
     tag: str
     assets: list[dict]
-    asset: dict
+    artifacts: dict[str | None, dict]
+
+    @property
+    def asset(self) -> dict:
+        if len(self.artifacts) != 1:
+            raise UpdateError("release has artifacts for more than one architecture")
+        return next(iter(self.artifacts.values()))
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,7 @@ class Change:
     cask: Path
     old_version: str
     new_version: str
-    checksum: str
+    checksum: str | dict[str, str]
 
 
 def _version_tuple(version: str) -> tuple[int, int, int] | None:
@@ -89,6 +99,18 @@ def _normalize_sha256(value: object, source: str) -> str:
     if not SHA256_HEX.fullmatch(digest):
         raise UpdateError(f"{source}: invalid SHA-256 checksum")
     return digest
+
+
+def _validate_asset_template(template: object, where: str) -> str:
+    if not isinstance(template, str) or not template:
+        raise UpdateError(f"{where}: asset must be a non-empty filename template")
+    try:
+        example_asset = template.format(version="0.0.0")
+    except (KeyError, IndexError, ValueError) as error:
+        raise UpdateError(f"{where}: invalid asset template: {error}") from error
+    if not example_asset.endswith(".dmg"):
+        raise UpdateError(f"{where}: asset template must produce a .dmg filename")
+    return template
 
 
 def load_apps(path: Path) -> list[App]:
@@ -114,6 +136,7 @@ def load_apps(path: Path) -> list[App]:
         repo = entry.get("repo")
         cask = entry.get("cask")
         asset = entry.get("asset")
+        assets = entry.get("assets")
 
         if not isinstance(name, str) or not CASK_TOKEN.fullmatch(name):
             raise UpdateError(f"{where}: invalid cask name")
@@ -128,17 +151,20 @@ def load_apps(path: Path) -> list[App]:
         cask_path = Path(cask)
         if cask_path.is_absolute() or ".." in cask_path.parts:
             raise UpdateError(f"{where}: cask path must stay inside the repository")
-        if not isinstance(asset, str) or not asset:
-            raise UpdateError(f"{where}: asset must be a non-empty filename template")
+        if (asset is None) == (assets is None):
+            raise UpdateError(f"{where}: exactly one of 'asset' or 'assets' is required")
+        if assets is not None:
+            if not isinstance(assets, dict) or not assets:
+                raise UpdateError(f"{where}: assets must be a non-empty object")
+            spec: str | dict[str, str] = {}
+            for key, template in assets.items():
+                if not isinstance(key, str) or not ASSET_KEY.fullmatch(key):
+                    raise UpdateError(f"{where}: invalid asset key {key!r}")
+                spec[key] = _validate_asset_template(template, f"{where}: assets[{key!r}]")
+        else:
+            spec = _validate_asset_template(asset, f"{where}: asset")
 
-        try:
-            example_asset = asset.format(version="0.0.0")
-        except (KeyError, IndexError, ValueError) as error:
-            raise UpdateError(f"{where}: invalid asset template: {error}") from error
-        if not example_asset.endswith(".dmg"):
-            raise UpdateError(f"{where}: asset template must produce a .dmg filename")
-
-        apps.append(App(name=name, repo=repo, cask=cask, asset=asset))
+        apps.append(App(name=name, repo=repo, cask=cask, asset=spec))
 
     return apps
 
@@ -212,34 +238,49 @@ def select_release(app: App, releases: object) -> Release:
         ),
     )
     version = ".".join(str(part) for part in version_tuple)
-    expected_asset = app.asset_name(version)
+    expected_assets = app.asset_names(version)
 
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise UpdateError(f"{app.name}: release {tag} has no asset list")
-    asset = next(
-        (candidate for candidate in assets if isinstance(candidate, dict) and candidate.get("name") == expected_asset),
-        None,
-    )
-    if asset is None:
+
+    artifacts: dict[str | None, dict] = {}
+    missing: list[str] = []
+    for key, expected_asset in expected_assets.items():
+        artifact = next(
+            (
+                candidate
+                for candidate in assets
+                if isinstance(candidate, dict) and candidate.get("name") == expected_asset
+            ),
+            None,
+        )
+        if artifact is None:
+            missing.append(expected_asset)
+            continue
+        if artifact.get("state") != "uploaded":
+            raise UpdateError(f"{app.name}: asset {expected_asset!r} is not uploaded")
+        if not isinstance(artifact.get("size"), int) or artifact["size"] <= 0:
+            raise UpdateError(f"{app.name}: asset {expected_asset!r} has an invalid size")
+        artifacts[key] = artifact
+
+    if missing:
         available = sorted(
             candidate.get("name", "?") for candidate in assets if isinstance(candidate, dict)
         )
+        label = "asset" if len(expected_assets) == 1 else "assets"
         raise UpdateError(
-            f"{app.name}: release {tag} is missing expected asset {expected_asset!r}; "
+            f"{app.name}: release {tag} is missing expected {label} "
+            f"{', '.join(repr(name) for name in missing)}; "
             f"available assets: {', '.join(available) or '(none)'}"
         )
-    if asset.get("state") != "uploaded":
-        raise UpdateError(f"{app.name}: asset {expected_asset!r} is not uploaded")
-    if not isinstance(asset.get("size"), int) or asset["size"] <= 0:
-        raise UpdateError(f"{app.name}: asset {expected_asset!r} has an invalid size")
 
     return Release(
         version=version,
         version_tuple=version_tuple,
         tag=tag,
         assets=assets,
-        asset=asset,
+        artifacts=artifacts,
     )
 
 
@@ -273,10 +314,10 @@ def parse_checksum_file(data: bytes, asset_name: str, source: str) -> str:
     return matches[0].group(1).lower()
 
 
-def resolve_checksum(app: App, release: Release, client: "GitHub") -> str:
-    name = release.asset["name"]
+def resolve_artifact_checksum(app: App, release: Release, artifact: dict, client: "GitHub") -> str:
+    name = artifact["name"]
 
-    digest = release.asset.get("digest")
+    digest = artifact.get("digest")
     if digest is not None:
         return _normalize_sha256(digest, f"{app.name}: release digest for {name}")
 
@@ -299,7 +340,41 @@ def resolve_checksum(app: App, release: Release, client: "GitHub") -> str:
         return parse_checksum_file(data, name, source)
 
     print(f"  fetching {name} to calculate its SHA-256", flush=True)
-    return client.download_sha256(asset_url(app, release.asset), expected_size=release.asset["size"])
+    return client.download_sha256(asset_url(app, artifact), expected_size=artifact["size"])
+
+
+def resolve_checksums(app: App, release: Release, client: "GitHub") -> str | dict[str, str]:
+    checksums = {
+        key: resolve_artifact_checksum(app, release, artifact, client)
+        for key, artifact in release.artifacts.items()
+    }
+    if len(checksums) == 1 and None in checksums:
+        return checksums[None]
+    return {str(key): checksum for key, checksum in checksums.items()}
+
+
+def set_cask_sha256(text: str, checksums: str | dict[str, str]) -> str:
+    matches = list(SHA256_STANZA.finditer(text))
+    if len(matches) != 1:
+        raise UpdateError("cask must contain exactly one sha256 stanza")
+
+    match = matches[0]
+    indent = match.group("indent")
+    if isinstance(checksums, str):
+        stanza = f'{indent}sha256 "{checksums}"'
+    else:
+        labels = [f"{key}:" for key in checksums]
+        width = max(len(label) for label in labels)
+        prefixes = [f"{indent}sha256 ", " " * len(f"{indent}sha256 ")]
+        lines = [
+            f'{prefixes[min(index, 1)]}{label:<{width}} "{checksum}"'
+            for index, (label, checksum) in enumerate(
+                zip(labels, checksums.values(), strict=True)
+            )
+        ]
+        stanza = ",\n".join(lines)
+
+    return text[: match.start()] + stanza + text[match.end() :]
 
 
 def update_app(app: App, cask_path: Path, client: "GitHub", *, dry_run: bool = False) -> Change | None:
@@ -329,9 +404,9 @@ def update_app(app: App, cask_path: Path, client: "GitHub", *, dry_run: bool = F
         )
         return None
 
-    checksum = resolve_checksum(app, release, client)
+    checksum = resolve_checksums(app, release, client)
     new_text = set_cask_field(text, "version", release.version)
-    new_text = set_cask_field(new_text, "sha256", checksum)
+    new_text = set_cask_sha256(new_text, checksum)
     if new_text == text:
         print(f"{app.name}: cask already matches release {release.version}", flush=True)
         return None
@@ -340,9 +415,14 @@ def update_app(app: App, cask_path: Path, client: "GitHub", *, dry_run: bool = F
         cask_path.write_text(new_text, encoding="utf-8")
 
     action = "would update" if dry_run else "updated"
+    checksum_preview = (
+        checksum[:12]
+        if isinstance(checksum, str)
+        else ", ".join(f"{key}: {value[:12]}" for key, value in checksum.items())
+    )
     print(
         f"{app.name}: {action} {current_version} -> {release.version} "
-        f"(sha256 {checksum[:12]}...)",
+        f"(sha256 {checksum_preview}...)",
         flush=True,
     )
     return Change(
