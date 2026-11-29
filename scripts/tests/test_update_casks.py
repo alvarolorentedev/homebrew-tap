@@ -21,6 +21,7 @@ from update_casks import (  # noqa: E402
     UpdateError,
     asset_url,
     fetch_releases,
+    load_apps,
     main,
     select_release,
     update_app,
@@ -66,6 +67,27 @@ CASK = """cask "{name}" do
   depends_on macos: :tahoe
 
   app "Example.app"
+end
+"""
+
+
+MULTI_ARCH_CASK = """cask "barklarm" do
+  arch arm: "aarch64", intel: "x64"
+
+  version "{version}"
+  sha256 arm:   "{arm_sha}",
+         intel: "{intel_sha}"
+
+  url "https://github.com/{repo}/releases/download/v#{{version}}/Barklarm_#{{version}}_#{{arch}}.dmg"
+  name "Barklarm"
+  desc "AI-powered build and monitoring diagnostics"
+  homepage "https://www.barklarm.com/"
+
+  depends_on :macos
+
+  app "Barklarm.app"
+
+  uninstall quit: "dev.barklarm.app"
 end
 """
 
@@ -139,6 +161,19 @@ class TapTestCase(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
+    def write_multi_arch_cask(self, version="3.0.0", arm_sha=GOOD_SHA, intel_sha="c" * 64):
+        path = self.root / "Casks" / "barklarm.rb"
+        path.write_text(
+            MULTI_ARCH_CASK.format(
+                version=version,
+                arm_sha=arm_sha,
+                intel_sha=intel_sha,
+                repo="alvarolorentedev/barklarm-app",
+            ),
+            encoding="utf-8",
+        )
+        return path
+
     def app(self, **overrides):
         data = {
             "name": "mountee",
@@ -184,6 +219,93 @@ class UpdateTests(TapTestCase):
         self.assertIn(f'sha256 "{NEW_SHA}"', text)
         self.assertIn("desc \"Test application\"", text)
         self.assertEqual(client.download_urls, [])
+
+    def test_multi_arch_config_and_update(self):
+        self.config["apps"] = [
+            {
+                "name": "barklarm",
+                "repo": "alvarolorentedev/barklarm-app",
+                "cask": "Casks/barklarm.rb",
+                "assets": {
+                    "arm": "Barklarm_{version}_aarch64.dmg",
+                    "intel": "Barklarm_{version}_x64.dmg",
+                },
+            }
+        ]
+        self.write_config()
+        app = load_apps(self.root / "scripts" / "apps.json")[0]
+        cask = self.write_multi_arch_cask()
+        intel_sha = "c" * 64
+        client = FakeClient(
+            {
+                "alvarolorentedev/barklarm-app": [
+                    release(
+                        "4.0.3",
+                        [
+                            asset(
+                                "Barklarm_4.0.3_aarch64.dmg",
+                                version="4.0.3",
+                                digest=f"sha256:{NEW_SHA}",
+                                repo="alvarolorentedev/barklarm-app",
+                            ),
+                            asset(
+                                "Barklarm_4.0.3_x64.dmg",
+                                version="4.0.3",
+                                digest=f"sha256:{intel_sha}",
+                                repo="alvarolorentedev/barklarm-app",
+                            ),
+                        ],
+                        repo="alvarolorentedev/barklarm-app",
+                    )
+                ]
+            }
+        )
+
+        change = update_app(app, cask, client)
+
+        self.assertEqual(change.checksum, {"arm": NEW_SHA, "intel": intel_sha})
+        text = cask.read_text()
+        self.assertIn('version "4.0.3"', text)
+        self.assertIn(f'sha256 arm:   "{NEW_SHA}",', text)
+        self.assertIn(f'         intel: "{intel_sha}"', text)
+        self.assertIn("depends_on :macos", text)
+
+    def test_multi_arch_release_missing_an_asset_is_an_error(self):
+        app = App(
+            "barklarm",
+            "alvarolorentedev/barklarm-app",
+            "Casks/barklarm.rb",
+            {
+                "arm": "Barklarm_{version}_aarch64.dmg",
+                "intel": "Barklarm_{version}_x64.dmg",
+            },
+        )
+        cask = self.write_multi_arch_cask()
+        before = cask.read_text()
+        client = FakeClient(
+            {
+                "alvarolorentedev/barklarm-app": [
+                    release(
+                        "4.0.3",
+                        [
+                            asset(
+                                "Barklarm_4.0.3_aarch64.dmg",
+                                version="4.0.3",
+                                digest=f"sha256:{NEW_SHA}",
+                                repo="alvarolorentedev/barklarm-app",
+                            )
+                        ],
+                        repo="alvarolorentedev/barklarm-app",
+                    )
+                ]
+            }
+        )
+
+        with self.assertRaises(UpdateError) as caught:
+            update_app(app, cask, client)
+
+        self.assertIn("Barklarm_4.0.3_x64.dmg", str(caught.exception))
+        self.assertEqual(cask.read_text(), before)
 
     def test_multiple_app_updates_from_main(self):
         self.config["apps"].append(

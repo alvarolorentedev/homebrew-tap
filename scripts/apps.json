@@ -16,7 +16,10 @@
       "name": "barklarm",
       "repo": "alvarolorentedev/barklarm-app",
       "cask": "Casks/barklarm.rb",
-      "asset": "Barklarm_{version}_aarch64.dmg"
+      "assets": {
+        "arm": "Barklarm_{version}_aarch64.dmg",
+        "intel": "Barklarm_{version}_x64.dmg"
+      }
     }
   ]
 }
