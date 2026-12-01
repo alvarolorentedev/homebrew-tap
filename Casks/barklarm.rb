@@ -1,9 +1,9 @@
 cask "barklarm" do
   arch arm: "aarch64", intel: "x64"
 
-  version "4.1.0"
-  sha256 arm:   "df2237f5f1ead90c367c40466cf1a6685f72cc005a3886f9736ac9873c689454",
-         intel: "f4dd91b588674d5de4581441e518d38255474674952dd27f61d4761916a69f05"
+  version "4.1.1"
+  sha256 arm:   "7c097a2d7f5918deb49024b10e0449040b08509781ee3add03fdb5fe4a6d9a22",
+         intel: "627c81e9ef879c924bbd444759a61b2be18f63f11eb4285e7596f5b5195a1bf4"
 
   url "https://github.com/alvarolorentedev/barklarm-app/releases/download/v#{version}/Barklarm_#{version}_#{arch}.dmg"
   name "Barklarm"
